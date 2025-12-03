@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Attendance Page</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 720px; }
+    input, button { font-size: 1rem; padding: 0.5rem; margin: 0.5rem 0; width: 100%; }
+    #status { margin-top: 1rem; font-weight: bold; }
+    #log { background:#f6f8fa; padding:1rem; border-radius:6px; max-height: 300px; overflow:auto; }
+    #codeTimer { font-weight: bold; margin-top: 0.5rem; color: #333; }
+  </style>
+</head>
+<body>
+  <h1>Attendance</h1>
+
+  <p>Enter your Student ID and mark attendance. BLE scan is optional.</p>
+
+  <input id="studentId" placeholder="Enter Student ID" autocomplete="off">
+
+  <button id="scanBtn">Scan BLE & Check-in (optional)</button>
+  <button id="submitBtn">Submit Attendance</button>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="codeTimer" aria-live="polite"></div>
+  <pre id="log" aria-live="polite"></pre>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    const studentIdEl = document.getElementById('studentId');
+    const codeTimerEl = document.getElementById('codeTimer');
+
+    let currentCode = 'n/a';
+    let deviceToken = (crypto && crypto.randomUUID) ? crypto.randomUUID() : ('dt-' + Math.random().toString(36).slice(2,10));
+    let beaconUUID = null;
+    let rssi = null;
+    const CODE_INTERVAL_MS = 15000; // server rotates every 15s
+    let codeExpireTime = Date.now() + CODE_INTERVAL_MS;
+
+    function log(...args) {
+      const line = args.map(a => (typeof a === 'object' ? JSON.stringify(a, null, 0) : String(a))).join(' ');
+      logEl.textContent = (new Date()).toISOString() + ' — ' + line + '\n' + logEl.textContent;
+    }
+
+    // Fetch rotating code from server (endpoint: /code)
+    async function fetchCode() {
+      try {
+        const res = await fetch('/code', { cache: 'no-store' });
+        if (!res.ok) {
+          log('Failed to fetch /code:', res.status, res.statusText);
+          currentCode = 'n/a';
+          codeExpireTime = Date.now() + CODE_INTERVAL_MS;
+          return;
+        }
+        const data = await res.json();
+        if (data && data.code) {
+          currentCode = data.code;
+          // Use server-provided window end if available for accurate countdown
+          if (data.windowEndsAt) {
+            const t = Date.parse(data.windowEndsAt);
+            if (!isNaN(t)) {
+              codeExpireTime = t;
+            } else {
+              codeExpireTime = Date.now() + CODE_INTERVAL_MS;
+            }
+          } else if (data.windowLengthSeconds) {
+            codeExpireTime = Date.now() + (data.windowLengthSeconds * 1000);
+          } else {
+            codeExpireTime = Date.now() + CODE_INTERVAL_MS;
+          }
+        } else {
+          currentCode = 'n/a';
+          codeExpireTime = Date.now() + CODE_INTERVAL_MS;
+        }
+      } catch (e) {
+        log('Error fetching code:', e);
+        currentCode = 'n/a';
+        codeExpireTime = Date.now() + CODE_INTERVAL_MS;
+      }
+    }
+
+    // Poll code a few times per window so UI updates promptly
+    fetchCode();
+    setInterval(fetchCode, 2000);
+
+    // Countdown display (updates frequently)
+    setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((codeExpireTime - Date.now()) / 1000));
+      codeTimerEl.textContent = `Current code: ${currentCode} — expires in ${remaining}s`;
+    }, 250);
+
+    // BLE scanning (optional). Many browsers limit RSSI access; we simulate RSSI if unavailable.
+    async function scanBLE() {
+      if (!navigator.bluetooth) {
+        statusEl.textContent = 'BLE not supported on this device.';
+        return;
+      }
+      try {
+        statusEl.textContent = 'Scanning BLE devices...';
+        const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
+        beaconUUID = device.id || device.name || null;
+
+        // Most browsers don't expose RSSI via Web Bluetooth requestDevice.
+        // If you have a way to read RSSI from a connected device/service, replace this.
+        // For now we set a simulated strong value to allow local testing.
+        rssi = -60;
+
+        log('BLE device found:', device.name || device.id, 'simulated RSSI:', rssi);
+        if (typeof rssi === 'number' && rssi < -70) {
+          statusEl.textContent = 'Signal too weak — likely outside classroom ❌';
+        }
